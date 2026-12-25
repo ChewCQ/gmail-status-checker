@@ -17,7 +17,7 @@ A small, free Windows tool for checking whether old Gmail addresses still accept
 
 > **Windows SmartScreen notice:** Because this tool is not signed with a commercial publisher certificate, Windows may show a warning the first time you run `Start.bat`. Click **More info** -> **Run anyway** only if you downloaded it from a source you trust. **Do not turn off your antivirus.**
 
-> **Network note (Port 25):** Some home ISPs, mobile hotspots, or VPNs block outbound port 25. If every Gmail address returns `Could not check` mentioning port 25, the page will show a banner explaining that your network blocks port 25 — try switching to a different network.
+> **Network note (Port 25):** Some home ISPs, mobile hotspots, or VPNs block outbound port 25. If every Gmail address returns `Could not check` mentioning port 25, the page will show a banner explaining that your network blocks port 25 — try switching to a different network. If you use a VPN, turn it off and try again.
 
 ---
 
@@ -38,8 +38,13 @@ A small, free Windows tool for checking whether old Gmail addresses still accept
 
 ## Limits
 
-- **20 addresses per check** (`MAX_BATCH = 20`) — duplicates are trimmed, lowercased, and deduplicated before checking.
-- **50 addresses per IP per day** (`MAX_PER_IP_PER_DAY = 50`) and **1,000 addresses per day total** (`MAX_TOTAL_PER_DAY = 1000`), tracked in memory only (resetting daily at 00:00 UTC).
+All rate-limit counters are kept in memory only (resetting daily at 00:00 UTC), and the active limits are shown on the page:
+
+- **Own PC mode (default when listening on `127.0.0.1` without public flags):**
+  - **100 addresses per check** (`LOCAL_MAX_BATCH = 100`) and **500 addresses per day** (`LOCAL_MAX_PER_DAY = 500`).
+  - Connections rotate cleanly every 8 addresses (`SESSION_SIZE = 8`) with a brief pause so Google does not drop the connection after 10 addresses. After checking more than 50 addresses, wait about 10 minutes before the next big check.
+- **Public website mode (non-loopback host or `PUBLIC_MODE` / Turnstile / tunnel env vars set):**
+  - **20 addresses per check** (`PUBLIC_MAX_BATCH = 20`), **50 addresses per visitor IP per day** (`PUBLIC_MAX_PER_IP_PER_DAY = 50`), and **1,000 addresses per day total** (`PUBLIC_MAX_TOTAL_PER_DAY = 1000`).
 - **One check at a time** — concurrent requests return HTTP 429 (`Another check is running`).
 - **Windows PC only** — browsers on phones cannot open raw TCP port 25, and the standalone zip bundles Windows 64-bit Python.
 

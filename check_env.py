@@ -54,6 +54,11 @@ def check_port_25(host=MX_HOST, timeout=8):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(errors="replace")
+        except Exception:
+            pass
     print("=== Gmail Status Checker Environment Check / 环境检测 ===")
     ok_py, msg_py = check_python_version()
     ok_pkg, msg_pkg = check_packages()
@@ -72,7 +77,8 @@ def main():
 
     if not ok_p25:
         print("\nPython and app packages are ready, but your current network blocks port 25.")
-        print("程序运行环境正常，但当前网络屏蔽了 25 端口（检测将无法连接 Google，请尝试切换网络）。")
+        print("Try another network. If you use a VPN, turn it off and try again.")
+        print("程序运行环境正常，但当前网络屏蔽了 25 端口（检测将无法连接 Google）。请换一个网络再试；如果您正在使用 VPN，请关闭后再试。")
         return 0
 
     print("\nAll checks passed! You can run start.bat (or Start.bat) now.")

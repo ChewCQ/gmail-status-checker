@@ -80,3 +80,27 @@ test("extractEmails strips passwords after ---- and deduplicates case-insensitiv
     "me@yahoo.com",
   ]);
 });
+
+test("shouldShowCooldownNote triggers only after finishing a batch of > 50 addresses", () => {
+  const fifty = Array.from({ length: 50 }, (_, i) => ({
+    email: `u${i}@gmail.com`,
+    status: "active",
+    detail: "250 OK",
+  }));
+  const fiftyOne = [
+    ...fifty,
+    { email: "u50@gmail.com", status: "not_found", detail: "550 5.1.1" },
+  ];
+
+  assert.equal(appHelpers.shouldShowCooldownNote(fifty, false), false);
+  assert.equal(appHelpers.shouldShowCooldownNote(fiftyOne, true), false);
+  assert.equal(appHelpers.shouldShowCooldownNote(fiftyOne, false), true);
+});
+
+test("formatEtaText estimates ~1 second per remaining address in EN and ZH", () => {
+  assert.equal(appHelpers.formatEtaText(0, "en"), "");
+  assert.equal(appHelpers.formatEtaText(15, "en"), "~15s left");
+  assert.equal(appHelpers.formatEtaText(88, "en"), "~1m 28s left");
+  assert.equal(appHelpers.formatEtaText(15, "zh"), "预计约 15 秒");
+  assert.equal(appHelpers.formatEtaText(88, "zh"), "预计约 1 分 28 秒");
+});

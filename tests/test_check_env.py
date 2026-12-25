@@ -1,3 +1,4 @@
+from pathlib import Path
 import socket
 import unittest
 from unittest.mock import patch
@@ -74,6 +75,18 @@ class TestCheckEnv(unittest.TestCase):
             ok_fail, msg_fail = check_env.check_port_25()
         self.assertFalse(ok_fail)
         self.assertIn("25", msg_fail)
+
+    def test_batch_files_are_ascii_and_crlf_only(self):
+        root = Path(__file__).resolve().parent.parent
+        for rel in ("start.bat", "check_env.bat", "share/Start.bat"):
+            raw = (root / rel).read_bytes()
+            self.assertTrue(raw.isascii(), f"{rel} contains non-ASCII characters")
+            self.assertIn(b"\r\n", raw, f"{rel} must use CRLF line endings")
+            self.assertNotIn(
+                b"\n",
+                raw.replace(b"\r\n", b""),
+                f"{rel} contains bare LF line endings",
+            )
 
 
 if __name__ == "__main__":

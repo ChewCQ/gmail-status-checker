@@ -4,8 +4,8 @@ import ipaddress
 import json
 import os
 import socket
+import sys
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,9 +17,12 @@ from waitress import create_server
 
 from checker import check_batch
 
-MAX_BATCH = 20
-MAX_PER_IP_PER_DAY = 50
-MAX_TOTAL_PER_DAY = 1000
+LOCAL_MAX_BATCH = 100
+LOCAL_MAX_PER_DAY = 500
+PUBLIC_MAX_BATCH = 20
+PUBLIC_MAX_PER_IP_PER_DAY = 50
+PUBLIC_MAX_TOTAL_PER_DAY = 1000
+
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5000
 DEFAULT_PORT_END = 5010
@@ -39,6 +42,46 @@ def _is_truthy(value):
     return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
+def _is_loopback_host(host):
+    cleaned = str(host or "").strip().lower()
+    if cleaned in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+def is_public_mode(host=None):
+    """Return True when exposed publicly or configured with public/Turnstile/tunnel settings."""
+    effective_host = (
+        host
+        or app.config.get("BIND_HOST")
+        or os.environ.get("HOST", DEFAULT_HOST)
+    )
+    if not _is_loopback_host(effective_host):
+        return True
+
+    if (
+        _is_truthy(os.environ.get("PUBLIC_MODE", ""))
+        or _is_truthy(os.environ.get("TURNSTILE_REQUIRED", ""))
+        or _is_truthy(os.environ.get("TRUST_CF_TUNNEL", ""))
+        or bool(os.environ.get("TURNSTILE_SITEKEY", "").strip())
+        or bool(os.environ.get("TURNSTILE_SECRET", "").strip())
+        or bool(os.environ.get("TUNNEL_SHARED_SECRET", "").strip())
+    ):
+        return True
+
+    return False
+
+
+def get_limits(host=None):
+    """Return (max_batch, max_per_ip_per_day, max_total_per_day) for the active mode."""
+    if is_public_mode(host=host):
+        return PUBLIC_MAX_BATCH, PUBLIC_MAX_PER_IP_PER_DAY, PUBLIC_MAX_TOTAL_PER_DAY
+    return LOCAL_MAX_BATCH, LOCAL_MAX_PER_DAY, LOCAL_MAX_PER_DAY
+
+
 class DailyQuota:
     """In-memory per-IP and global daily address counters, resetting each UTC day."""
 
@@ -48,7 +91,7 @@ class DailyQuota:
         self._total = 0
         self._by_ip = {}
 
-    def consume(self, visitor_ip, count):
+    def consume(self, visitor_ip, count, ip_limit, total_limit, public_mode=False):
         today = _current_utc_date()
         with self._lock:
             if today != self._day:
@@ -56,10 +99,7 @@ class DailyQuota:
                 self._total = 0
                 self._by_ip.clear()
 
-            total_limit = MAX_TOTAL_PER_DAY
-            ip_limit = MAX_PER_IP_PER_DAY
-
-            if self._total + count > total_limit:
+            if public_mode and self._total + count > total_limit:
                 remaining = max(0, total_limit - self._total)
                 return (
                     False,
@@ -72,12 +112,17 @@ class DailyQuota:
             used_by_ip = self._by_ip.get(visitor_ip, 0)
             if used_by_ip + count > ip_limit:
                 remaining = max(0, ip_limit - used_by_ip)
+                msg = (
+                    f"Daily limit for your IP reached ({ip_limit} addresses per day, {remaining} remaining today). Try again tomorrow."
+                    if public_mode
+                    else f"Daily limit reached ({ip_limit} addresses per day, {remaining} remaining today). Try again tomorrow."
+                )
                 return (
                     False,
                     "daily_ip_limit",
                     ip_limit,
                     remaining,
-                    f"Daily limit for your IP reached ({ip_limit} addresses per day, {remaining} remaining today). Try again tomorrow.",
+                    msg,
                 )
 
             self._total += count
@@ -185,11 +230,13 @@ def verify_turnstile(token, visitor_ip):
 
 @app.get("/")
 def index():
+    max_batch, max_per_ip, max_total = get_limits()
     return render_template(
         "index.html",
-        max_batch=MAX_BATCH,
-        max_per_ip_per_day=MAX_PER_IP_PER_DAY,
-        max_total_per_day=MAX_TOTAL_PER_DAY,
+        max_batch=max_batch,
+        max_per_ip_per_day=max_per_ip,
+        max_total_per_day=max_total,
+        public_mode="1" if is_public_mode() else "0",
         turnstile_sitekey=os.environ.get("TURNSTILE_SITEKEY", "").strip(),
     )
 
@@ -224,13 +271,16 @@ def api_check():
             400,
         )
 
-    if len(emails) > MAX_BATCH:
+    max_batch, max_per_ip, max_total = get_limits()
+    public_mode = is_public_mode()
+
+    if len(emails) > max_batch:
         return (
             jsonify(
                 {
-                    "error": f"Too many addresses ({len(emails)}). Maximum {MAX_BATCH} per check.",
+                    "error": f"Too many addresses ({len(emails)}). Maximum {max_batch} per check.",
                     "code": "max_batch",
-                    "limit": MAX_BATCH,
+                    "limit": max_batch,
                 }
             ),
             400,
@@ -248,7 +298,11 @@ def api_check():
 
     try:
         allowed, err_code, limit, remaining, err_msg = _quota.consume(
-            visitor_ip, len(emails)
+            visitor_ip,
+            len(emails),
+            ip_limit=max_per_ip,
+            total_limit=max_total,
+            public_mode=public_mode,
         )
         if not allowed:
             _check_lock.release()
@@ -331,6 +385,15 @@ def bind_server(host, start_port=DEFAULT_PORT, end_port=DEFAULT_PORT_END):
     raise OSError("No available ports in range.")
 
 
+def _safe_print(text):
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(errors="replace")
+        except Exception:
+            pass
+    print(text, flush=True)
+
+
 def main():
     _load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
@@ -344,18 +407,32 @@ def main():
     )
     args = parser.parse_args()
 
+    app.config["BIND_HOST"] = args.host
     end_port = DEFAULT_PORT_END if args.port == DEFAULT_PORT else args.port
-    server, chosen_port = bind_server(args.host, start_port=args.port, end_port=end_port)
+    try:
+        server, chosen_port = bind_server(args.host, start_port=args.port, end_port=end_port)
+    except OSError as exc:
+        _safe_print(f"Failed to start server: {exc}")
+        _safe_print("服务启动失败，请检查端口 5000-5010 是否被占用。")
+        raise SystemExit(1)
 
     connect_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     url = f"http://{connect_host}:{chosen_port}"
-    print(f"Gmail Status Checker running at {url}")
-    print("Press Ctrl+C to stop.")
+    _safe_print(f"Gmail Status Checker running at {url}")
+    _safe_print(f"服务已启动，访问地址: {url}")
+    _safe_print("Press Ctrl+C to stop. / 关闭此窗口或按 Ctrl+C 即可停止运行。")
 
     if args.open:
         webbrowser.open(url)
 
-    server.run()
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    except Exception as exc:
+        _safe_print(f"Server stopped with an error: {exc}")
+        _safe_print("服务异常退出，请查看上方报错信息。")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

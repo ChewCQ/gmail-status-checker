@@ -10,6 +10,7 @@
   data-max-batch="{{ max_batch }}"
   data-max-per-ip="{{ max_per_ip_per_day }}"
   data-max-total="{{ max_total_per_day }}"
+  data-public-mode="{{ public_mode }}"
   data-turnstile-sitekey="{{ turnstile_sitekey }}"
 >
   <div class="container">
@@ -43,6 +44,7 @@
           <div class="count-wrap">
             <span id="live-count" class="live-count"></span>
             <span id="limit-hint" class="limit-hint" hidden></span>
+            <span id="active-limits" class="active-limits"></span>
           </div>
           <div class="actions">
             <button type="button" id="clear-btn" class="btn btn-secondary"></button>
@@ -53,15 +55,18 @@
 
       <div id="error-banner" class="error-banner" role="alert" hidden></div>
       <div id="port25-banner" class="warning-banner" role="status" hidden></div>
+      <div id="cooldown-banner" class="info-banner" role="status" hidden></div>
 
       <section id="results-section" class="card results-card" hidden>
         <div class="results-header">
           <div class="progress-wrap">
             <span id="progress-text" class="progress-text"></span>
+            <span id="progress-eta" class="progress-eta" hidden></span>
           </div>
           <div class="export-actions">
             <button type="button" id="copy-active-btn" class="btn btn-outline" disabled></button>
             <button type="button" id="copy-not-found-btn" class="btn btn-outline" disabled></button>
+            <button type="button" id="copy-unchecked-btn" class="btn btn-outline" disabled></button>
             <button type="button" id="download-csv-btn" class="btn btn-outline" disabled></button>
           </div>
         </div>

@@ -6,7 +6,6 @@ cd /d "%~dp0"
 if errorlevel 1 (
     echo.
     echo Server stopped with an error.
-    echo 服务异常退出，请查看上方报错信息。
     pause
     exit /b 1
 )

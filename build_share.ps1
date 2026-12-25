@@ -143,6 +143,19 @@ foreach ($entry in $AllEntries) {
     }
 }
 
+# Enforce CRLF line endings and pure ASCII on all .bat files in the package
+foreach ($batFile in ($AllEntries | Where-Object { -not $_.PSIsContainer -and $_.Extension.ToLowerInvariant() -eq ".bat" })) {
+    $bytes = [System.IO.File]::ReadAllBytes($batFile.FullName)
+    for ($i = 0; $i -lt $bytes.Length; $i++) {
+        if ($bytes[$i] -gt 127) {
+            throw "Non-ASCII byte (0x$($bytes[$i].ToString('X2'))) found in .bat file: $($batFile.FullName)"
+        }
+        if ($bytes[$i] -eq 10 -and ($i -eq 0 -or $bytes[$i - 1] -ne 13)) {
+            throw "LF-only line ending found in .bat file: $($batFile.FullName)"
+        }
+    }
+}
+
 $TextExtensions = @(".py", ".txt", ".bat", ".html", ".css", ".js", ".pth", ".cfg", ".ini", ".json", ".md")
 $ForbiddenRegexes = @(
     "C:\\Users\\(?!<user>)",

@@ -30,6 +30,7 @@ class _FakeHTTPResponse:
 class TestApp(unittest.TestCase):
     def setUp(self):
         app_module.app.config["TESTING"] = True
+        app_module.app.config.pop("BIND_HOST", None)
         self.client = app_module.app.test_client()
         app_module._quota = app_module.DailyQuota()
 
@@ -37,19 +38,45 @@ class TestApp(unittest.TestCase):
         kwargs.setdefault("buffered", True)
         return self.client.post("/api/check", json=payload, **kwargs)
 
-    def test_constants_match_phase2_spec(self):
-        self.assertEqual(app_module.MAX_BATCH, 20)
-        self.assertEqual(app_module.MAX_PER_IP_PER_DAY, 50)
-        self.assertEqual(app_module.MAX_TOTAL_PER_DAY, 1000)
+    def test_limits_pc_mode_vs_public_mode(self):
+        self.assertEqual(app_module.LOCAL_MAX_BATCH, 100)
+        self.assertEqual(app_module.LOCAL_MAX_PER_DAY, 500)
+        self.assertEqual(app_module.PUBLIC_MAX_BATCH, 20)
+        self.assertEqual(app_module.PUBLIC_MAX_PER_IP_PER_DAY, 50)
+        self.assertEqual(app_module.PUBLIC_MAX_TOTAL_PER_DAY, 1000)
 
-    def test_index_returns_html_without_turnstile_when_unconfigured(self):
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("TURNSTILE_SITEKEY", None)
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(app_module.is_public_mode())
+            self.assertEqual(app_module.get_limits(), (100, 500, 500))
+
+            # Non-loopback bind host switches to public limits
+            app_module.app.config["BIND_HOST"] = "0.0.0.0"
+            self.assertTrue(app_module.is_public_mode())
+            self.assertEqual(app_module.get_limits(), (20, 50, 1000))
+            app_module.app.config.pop("BIND_HOST", None)
+
+            # Each public env flag switches to public limits
+            for key, val in (
+                ("PUBLIC_MODE", "1"),
+                ("TURNSTILE_REQUIRED", "1"),
+                ("TURNSTILE_SITEKEY", "sitekey"),
+                ("TURNSTILE_SECRET", "secret"),
+                ("TRUST_CF_TUNNEL", "1"),
+                ("TUNNEL_SHARED_SECRET", "shared"),
+            ):
+                with patch.dict(os.environ, {key: val}, clear=True):
+                    self.assertTrue(app_module.is_public_mode(), f"{key} should enable public limits")
+                    self.assertEqual(app_module.get_limits(), (20, 50, 1000))
+
+    def test_index_returns_html_with_pc_limits_when_unconfigured(self):
+        with patch.dict(os.environ, {}, clear=True):
             resp = self.client.get("/")
         self.assertEqual(resp.status_code, 200)
         self.assertIn("text/html", resp.content_type)
         html = resp.get_data(as_text=True)
         self.assertNotIn("challenges.cloudflare.com/turnstile", html)
+        self.assertIn('data-max-batch="100"', html)
+        self.assertIn('data-max-per-ip="500"', html)
 
     def test_index_includes_turnstile_when_sitekey_configured(self):
         with patch.dict(os.environ, {"TURNSTILE_SITEKEY": "1x00000000000000000000AA"}):
@@ -98,22 +125,63 @@ class TestApp(unittest.TestCase):
             ],
         )
 
-    def test_max_batch_limit_returns_400(self):
-        too_many = [f"user{i}@gmail.com" for i in range(21)]
-        resp = self._post_check({"emails": too_many})
-        self.assertEqual(resp.status_code, 400)
-        data = resp.get_json()
-        self.assertIn("20", data["error"])
-        self.assertEqual(data.get("code"), "max_batch")
+    def test_pc_mode_allows_100_and_rejects_101(self):
+        def fake_check_batch(emails):
+            for email in emails:
+                yield email, "active", "250 2.1.5 OK"
 
-    def test_deduplicated_under_max_batch_is_allowed(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(
+            app_module, "check_batch", side_effect=fake_check_batch
+        ):
+            ok_100 = [f"user{i}@gmail.com" for i in range(100)] + ["USER0@GMAIL.COM"]
+            resp = self._post_check({"emails": ok_100})
+            self.assertEqual(resp.status_code, 200)
+            lines = [line for line in resp.get_data(as_text=True).splitlines() if line.strip()]
+            self.assertEqual(len(lines), 100)
+
+            too_many = [f"extra{i}@gmail.com" for i in range(101)]
+            resp_over = self._post_check({"emails": too_many})
+            self.assertEqual(resp_over.status_code, 400)
+            data = resp_over.get_json()
+            self.assertIn("100", data["error"])
+            self.assertEqual(data.get("code"), "max_batch")
+
+    def test_pc_mode_daily_limit_returns_personal_limit_not_service_limit(self):
+        def ok_batch(emails):
+            return [(e, "active", "250 OK") for e in emails]
+
+        with patch.dict(os.environ, {}, clear=True), patch.object(
+            app_module, "check_batch", side_effect=ok_batch
+        ), patch.object(app_module, "LOCAL_MAX_PER_DAY", 25):
+            r1 = self._post_check({"emails": [f"u{i}@gmail.com" for i in range(25)]})
+            self.assertEqual(r1.status_code, 200)
+
+            r2 = self._post_check({"emails": ["extra@gmail.com"]})
+            self.assertEqual(r2.status_code, 429)
+            data = r2.get_json()
+            self.assertEqual(data["code"], "daily_ip_limit")
+            self.assertIn("Daily limit reached", data["error"])
+            self.assertNotIn("service limit", data["error"].lower())
+
+    def test_public_mode_max_batch_limit_20_returns_400(self):
+        with patch.dict(os.environ, {"TRUST_CF_TUNNEL": "1"}, clear=True):
+            too_many = [f"user{i}@gmail.com" for i in range(21)]
+            resp = self._post_check({"emails": too_many})
+            self.assertEqual(resp.status_code, 400)
+            data = resp.get_json()
+            self.assertIn("20", data["error"])
+            self.assertEqual(data.get("code"), "max_batch")
+
+    def test_public_mode_deduplicated_under_max_batch_is_allowed(self):
         batch = [f"user{i}@gmail.com" for i in range(20)] + ["USER0@GMAIL.COM", "user1@gmail.com"]
 
         def fake_check_batch(emails):
             for email in emails:
                 yield email, "active", "250 2.1.5 OK"
 
-        with patch.object(app_module, "check_batch", side_effect=fake_check_batch):
+        with patch.dict(os.environ, {"TRUST_CF_TUNNEL": "1"}, clear=True), patch.object(
+            app_module, "check_batch", side_effect=fake_check_batch
+        ):
             resp = self._post_check({"emails": batch})
 
         self.assertEqual(resp.status_code, 200)
@@ -184,7 +252,7 @@ class TestApp(unittest.TestCase):
             return [(e, "active", "250 OK") for e in emails]
 
         with patch.object(app_module, "check_batch", side_effect=ok_batch), patch.object(
-            app_module, "MAX_TOTAL_PER_DAY", 35
+            app_module, "PUBLIC_MAX_TOTAL_PER_DAY", 35
         ), patch.dict(os.environ, {"TRUST_CF_TUNNEL": "1"}):
             resp1 = self._post_check(
                 {"emails": [f"a{i}@gmail.com" for i in range(20)]},
@@ -218,7 +286,7 @@ class TestApp(unittest.TestCase):
 
         with patch.object(app_module, "check_batch", side_effect=ok_batch), patch.object(
             app_module, "_current_utc_date", side_effect=lambda: day[0]
-        ), patch.object(app_module, "MAX_PER_IP_PER_DAY", 5):
+        ), patch.object(app_module, "LOCAL_MAX_PER_DAY", 5):
             r1 = self._post_check({"emails": [f"a{i}@gmail.com" for i in range(5)]})
             self.assertEqual(r1.status_code, 200)
             r2 = self._post_check({"emails": ["b@gmail.com"]})
@@ -234,7 +302,7 @@ class TestApp(unittest.TestCase):
 
         # 1. Default local mode: CF-Connecting-IP ignored (falls back to remote_addr)
         with patch.object(app_module, "check_batch", side_effect=ok_batch), patch.object(
-            app_module, "MAX_PER_IP_PER_DAY", 2
+            app_module, "LOCAL_MAX_PER_DAY", 2
         ), patch.dict(os.environ, {}, clear=False):
             os.environ.pop("TRUST_CF_TUNNEL", None)
             os.environ.pop("TUNNEL_SHARED_SECRET", None)
@@ -257,7 +325,7 @@ class TestApp(unittest.TestCase):
 
         # 2. Untrusted remote_addr with TRUST_CF_TUNNEL=1: CF-Connecting-IP ignored
         with patch.object(app_module, "check_batch", side_effect=ok_batch), patch.object(
-            app_module, "MAX_PER_IP_PER_DAY", 1
+            app_module, "PUBLIC_MAX_PER_IP_PER_DAY", 1
         ), patch.dict(os.environ, {"TRUST_CF_TUNNEL": "1"}):
             r1 = self._post_check(
                 {"emails": ["a@gmail.com"]},
@@ -276,7 +344,7 @@ class TestApp(unittest.TestCase):
 
         # 3. TUNNEL_SHARED_SECRET requires valid X-Tunnel-Secret even from 127.0.0.1
         with patch.object(app_module, "check_batch", side_effect=ok_batch), patch.object(
-            app_module, "MAX_PER_IP_PER_DAY", 1
+            app_module, "PUBLIC_MAX_PER_IP_PER_DAY", 1
         ), patch.dict(
             os.environ, {"TRUST_CF_TUNNEL": "1", "TUNNEL_SHARED_SECRET": "topsecret"}
         ):

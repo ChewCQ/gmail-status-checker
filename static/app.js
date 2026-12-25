@@ -49,17 +49,38 @@
     );
   }
 
+  function shouldShowCooldownNote(results, checking) {
+    return !checking && Array.isArray(results) && results.length > 50;
+  }
+
+  function formatEtaText(remaining, lang) {
+    const left = Math.max(0, Math.round(Number(remaining) || 0));
+    if (left <= 0) return "";
+    const mins = Math.floor(left / 60);
+    const secs = left % 60;
+    if (lang === "zh") {
+      return mins > 0 ? `预计约 ${mins} 分 ${secs} 秒` : `预计约 ${secs} 秒`;
+    }
+    return mins > 0 ? `~${mins}m ${secs}s left` : `~${secs}s left`;
+  }
+
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { extractEmails, isPort25BlockedBatch };
+    module.exports = {
+      extractEmails,
+      isPort25BlockedBatch,
+      shouldShowCooldownNote,
+      formatEtaText,
+    };
   }
 
   if (typeof document === "undefined") {
     return;
   }
 
-  const MAX_BATCH = Number(document.body.dataset.maxBatch) || 20;
-  const MAX_PER_IP = Number(document.body.dataset.maxPerIp) || 50;
-  const MAX_TOTAL = Number(document.body.dataset.maxTotal) || 1000;
+  const MAX_BATCH = Number(document.body.dataset.maxBatch) || 100;
+  const MAX_PER_IP = Number(document.body.dataset.maxPerIp) || 500;
+  const MAX_TOTAL = Number(document.body.dataset.maxTotal) || 500;
+  const IS_PUBLIC_MODE = document.body.dataset.publicMode === "1";
   const TURNSTILE_SITEKEY = (document.body.dataset.turnstileSitekey || "").trim();
 
   const I18N = {
@@ -74,11 +95,16 @@
       countOne: "1 address found",
       countMany: (n) => `${n} addresses found`,
       limitHint: (max) => `Maximum ${max} per check`,
+      limitsSummaryLocal: (maxBatch, maxDay) =>
+        `(${maxBatch} per check, ${maxDay} per day)`,
+      limitsSummaryPublic: (maxBatch, maxIp, maxTotal) =>
+        `(${maxBatch} per check, ${maxIp}/visitor/day, ${maxTotal}/day total)`,
       checkBtn: "Check",
       checkingBtn: "Checking...",
       clearBtn: "Clear",
       copyActiveBtn: "Copy active",
       copyNotFoundBtn: "Copy not found",
+      copyUncheckedBtn: "Copy unchecked",
       downloadCsvBtn: "Download CSV",
       copiedFeedback: (n) => `Copied ${n}`,
       progressChecking: (done, total) => `Checking ${done} / ${total}...`,
@@ -112,11 +138,13 @@
       noteInactive:
         "Google may delete accounts unused for 2 years. Sign in to the ones you want to keep.",
       port25Blocked:
-        "Your internet connection blocks the check (port 25). This does not mean your accounts have a problem. Try another network.",
+        "Your internet connection blocks the check (port 25). This does not mean your accounts have a problem. Try another network. If you use a VPN, turn it off and try again.",
+      cooldownNote:
+        "To avoid being limited by Google, wait about 10 minutes before the next big check.",
       errBusy: "Another check is running. Please wait until it finishes.",
       errMaxBatch: (max) => `Too many addresses. Maximum ${max} per check.`,
       errDailyIpLimit: (limit, remaining) =>
-        `Daily limit for your IP reached (${limit} addresses per day, ${remaining} remaining today). Try again tomorrow.`,
+        `Daily limit reached (${limit} addresses per day, ${remaining} remaining today). Try again tomorrow.`,
       errDailyTotalLimit: (limit, remaining) =>
         `Daily service limit reached (${limit} addresses per day, ${remaining} remaining today). Try again tomorrow.`,
       errTurnstileMissing: "Please complete the Turnstile verification below first.",
@@ -135,11 +163,16 @@
       countOne: "已识别 1 个地址",
       countMany: (n) => `已识别 ${n} 个地址`,
       limitHint: (max) => `单次最多 ${max} 个`,
+      limitsSummaryLocal: (maxBatch, maxDay) =>
+        `（单次最多 ${maxBatch} 个，每天最多 ${maxDay} 个）`,
+      limitsSummaryPublic: (maxBatch, maxIp, maxTotal) =>
+        `（单次最多 ${maxBatch} 个，每位访客每天 ${maxIp} 个，全站每天 ${maxTotal} 个）`,
       checkBtn: "开始检测",
       checkingBtn: "检测中...",
       clearBtn: "清空",
       copyActiveBtn: "复制正常地址",
       copyNotFoundBtn: "复制不存在地址",
+      copyUncheckedBtn: "复制未检测地址",
       downloadCsvBtn: "导出 CSV",
       copiedFeedback: (n) => `已复制 ${n} 个`,
       progressChecking: (done, total) => `正在检测 ${done} / ${total}...`,
@@ -173,11 +206,13 @@
       noteInactive:
         "Google 可能会删除连续 2 年未登录使用的账号，请及时登录保留重要账号。",
       port25Blocked:
-        "您的网络屏蔽了检测所需的 25 端口，这不代表账号有问题。请换一个网络再试。",
+        "您的网络屏蔽了检测所需的 25 端口，这不代表账号有问题。请换一个网络再试。如果您正在使用 VPN，请关闭后再试。",
+      cooldownNote:
+        "为避免被 Google 限制，建议等待约 10 分钟后再进行下一次大批量检测。",
       errBusy: "当前有另一个检测任务正在运行，请稍后再试。",
       errMaxBatch: (max) => `地址数量过多，单次最多检测 ${max} 个。`,
       errDailyIpLimit: (limit, remaining) =>
-        `当前 IP 今日检测数量已达上限（每天最多 ${limit} 个地址，今日剩余 ${remaining} 个），请明天再试。`,
+        `今日检测数量已达上限（每天最多 ${limit} 个地址，今日剩余 ${remaining} 个），请明天再试。`,
       errDailyTotalLimit: (limit, remaining) =>
         `今日全站总检测量已达上限（每天最多 ${limit} 个地址，今日剩余 ${remaining} 个），请明天再试。`,
       errTurnstileMissing: "请先完成下方的人机验证。",
@@ -211,14 +246,18 @@
     emailInput: document.getElementById("email-input"),
     liveCount: document.getElementById("live-count"),
     limitHint: document.getElementById("limit-hint"),
+    activeLimits: document.getElementById("active-limits"),
     clearBtn: document.getElementById("clear-btn"),
     checkBtn: document.getElementById("check-btn"),
     errorBanner: document.getElementById("error-banner"),
     port25Banner: document.getElementById("port25-banner"),
+    cooldownBanner: document.getElementById("cooldown-banner"),
     resultsSection: document.getElementById("results-section"),
     progressText: document.getElementById("progress-text"),
+    progressEta: document.getElementById("progress-eta"),
     copyActiveBtn: document.getElementById("copy-active-btn"),
     copyNotFoundBtn: document.getElementById("copy-not-found-btn"),
+    copyUncheckedBtn: document.getElementById("copy-unchecked-btn"),
     downloadCsvBtn: document.getElementById("download-csv-btn"),
     statusFilters: document.getElementById("status-filters"),
     confirmedFilters: document.getElementById("confirmed-filters"),
@@ -261,11 +300,15 @@
     els.appSubtitle.textContent = dict.appSubtitle;
     els.inputLabel.textContent = dict.inputLabel;
     els.emailInput.placeholder = dict.placeholder;
+    els.activeLimits.textContent = IS_PUBLIC_MODE
+      ? dict.limitsSummaryPublic(MAX_BATCH, MAX_PER_IP, MAX_TOTAL)
+      : dict.limitsSummaryLocal(MAX_BATCH, MAX_PER_IP);
     els.clearBtn.textContent = dict.clearBtn;
     els.checkBtn.textContent = state.checking ? dict.checkingBtn : dict.checkBtn;
 
     els.copyActiveBtn.textContent = dict.copyActiveBtn;
     els.copyNotFoundBtn.textContent = dict.copyNotFoundBtn;
+    els.copyUncheckedBtn.textContent = dict.copyUncheckedBtn;
     els.downloadCsvBtn.textContent = dict.downloadCsvBtn;
 
     els.thEmail.textContent = dict.thEmail;
@@ -344,13 +387,39 @@
     els.errorBanner.hidden = false;
   }
 
-  function renderPort25Banner() {
+  function renderBanners() {
     if (isPort25BlockedBatch(state.results, state.checking)) {
       els.port25Banner.textContent = t().port25Blocked;
       els.port25Banner.hidden = false;
     } else {
       els.port25Banner.textContent = "";
       els.port25Banner.hidden = true;
+    }
+
+    if (shouldShowCooldownNote(state.results, state.checking)) {
+      els.cooldownBanner.textContent = t().cooldownNote;
+      els.cooldownBanner.hidden = false;
+    } else {
+      els.cooldownBanner.textContent = "";
+      els.cooldownBanner.hidden = true;
+    }
+  }
+
+  function renderProgress() {
+    const dict = t();
+    const done = state.results.length;
+    const total = state.totalTarget || done;
+    els.progressText.textContent = state.checking
+      ? dict.progressChecking(done, total)
+      : dict.progressDone(done, total);
+
+    if (state.checking && total > done) {
+      const etaText = formatEtaText(total - done, state.lang);
+      els.progressEta.textContent = etaText;
+      els.progressEta.hidden = !etaText;
+    } else {
+      els.progressEta.textContent = "";
+      els.progressEta.hidden = true;
     }
   }
 
@@ -404,7 +473,8 @@
 
     btn.addEventListener("click", () => {
       state.activeFilter = filterValue;
-      renderResults();
+      renderFilterBars();
+      syncTableRows();
     });
     return btn;
   }
@@ -426,12 +496,91 @@
     );
   }
 
+  function createRowElement(row) {
+    const dict = t();
+    const tr = document.createElement("tr");
+
+    const tdEmail = document.createElement("td");
+    tdEmail.className = "cell-email";
+    tdEmail.textContent = row.email;
+    tr.appendChild(tdEmail);
+
+    const tdStatus = document.createElement("td");
+    const badge = document.createElement("span");
+    badge.className = `status-badge status-${row.status}`;
+    badge.textContent = dict.statuses[row.status] || row.status;
+    tdStatus.appendChild(badge);
+    tr.appendChild(tdStatus);
+
+    const tdManual = document.createElement("td");
+    let link = null;
+    let select = null;
+    if (row.status === "active") {
+      const controls = document.createElement("div");
+      controls.className = "manual-controls";
+
+      link = document.createElement("a");
+      link.className = "signin-link";
+      link.href = buildSignInUrl(row.email);
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = dict.openSignIn;
+      controls.appendChild(link);
+
+      select = document.createElement("select");
+      select.className = "confirm-select";
+      select.setAttribute("aria-label", dict.confirmAria(row.email));
+      for (const confirmKey of CONFIRM_KEYS) {
+        const opt = document.createElement("option");
+        opt.value = confirmKey;
+        opt.textContent = dict.confirmOptions[confirmKey];
+        select.appendChild(opt);
+      }
+      select.value = row.confirmed || "unconfirmed";
+      select.addEventListener("change", () => {
+        row.confirmed = select.value;
+        renderFilterBars();
+        if (state.activeFilter.startsWith("confirmed:")) {
+          syncTableRows();
+        }
+      });
+      controls.appendChild(select);
+
+      tdManual.appendChild(controls);
+    }
+    tr.appendChild(tdManual);
+
+    const tdDetail = document.createElement("td");
+    tdDetail.className = "cell-detail";
+    tdDetail.textContent = row.detail || "";
+    tr.appendChild(tdDetail);
+
+    return { tr, badge, link, select };
+  }
+
+  function updateRowLanguage(row) {
+    if (!row.ui) return;
+    const dict = t();
+    row.ui.badge.textContent = dict.statuses[row.status] || row.status;
+    if (row.ui.link) {
+      row.ui.link.textContent = dict.openSignIn;
+    }
+    if (row.ui.select) {
+      row.ui.select.setAttribute("aria-label", dict.confirmAria(row.email));
+      const opts = row.ui.select.options;
+      for (let i = 0; i < CONFIRM_KEYS.length && i < opts.length; i += 1) {
+        opts[i].textContent = dict.confirmOptions[CONFIRM_KEYS[i]];
+      }
+    }
+  }
+
   function renderFilterBars() {
     const dict = t();
     const { statusCounts, confirmCounts } = buildCounts();
 
     els.copyActiveBtn.disabled = statusCounts.active === 0;
     els.copyNotFoundBtn.disabled = statusCounts.not_found === 0;
+    els.copyUncheckedBtn.disabled = statusCounts.unknown === 0;
     els.downloadCsvBtn.disabled = state.results.length === 0;
 
     els.statusFilters.replaceChildren();
@@ -464,86 +613,27 @@
     }
   }
 
-  function renderResults() {
-    renderPort25Banner();
+  function syncTableRows() {
+    const filteredRows = state.results.filter(matchesFilter);
+    const fragment = document.createDocumentFragment();
+    for (const row of filteredRows) {
+      if (!row.ui) {
+        row.ui = createRowElement(row);
+      }
+      fragment.appendChild(row.ui.tr);
+    }
+    els.resultsTbody.replaceChildren(fragment);
+    els.emptyFilterMsg.hidden = filteredRows.length > 0 || state.results.length === 0;
+  }
+
+  function renderResultsShell() {
+    renderBanners();
     const hasSection = state.checking || state.results.length > 0;
     els.resultsSection.hidden = !hasSection;
     if (!hasSection) return;
 
-    const dict = t();
-    const done = state.results.length;
-    const total = state.totalTarget || done;
-    els.progressText.textContent = state.checking
-      ? dict.progressChecking(done, total)
-      : dict.progressDone(done, total);
-
+    renderProgress();
     renderFilterBars();
-
-    const filteredRows = state.results.filter(matchesFilter);
-    const fragment = document.createDocumentFragment();
-
-    for (const row of filteredRows) {
-      const tr = document.createElement("tr");
-
-      const tdEmail = document.createElement("td");
-      tdEmail.className = "cell-email";
-      tdEmail.textContent = row.email;
-      tr.appendChild(tdEmail);
-
-      const tdStatus = document.createElement("td");
-      const badge = document.createElement("span");
-      badge.className = `status-badge status-${row.status}`;
-      badge.textContent = dict.statuses[row.status] || row.status;
-      tdStatus.appendChild(badge);
-      tr.appendChild(tdStatus);
-
-      const tdManual = document.createElement("td");
-      if (row.status === "active") {
-        const controls = document.createElement("div");
-        controls.className = "manual-controls";
-
-        const link = document.createElement("a");
-        link.className = "signin-link";
-        link.href = buildSignInUrl(row.email);
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = dict.openSignIn;
-        controls.appendChild(link);
-
-        const select = document.createElement("select");
-        select.className = "confirm-select";
-        select.setAttribute("aria-label", dict.confirmAria(row.email));
-        for (const confirmKey of CONFIRM_KEYS) {
-          const opt = document.createElement("option");
-          opt.value = confirmKey;
-          opt.textContent = dict.confirmOptions[confirmKey];
-          select.appendChild(opt);
-        }
-        select.value = row.confirmed || "unconfirmed";
-        select.addEventListener("change", () => {
-          row.confirmed = select.value;
-          if (state.activeFilter.startsWith("confirmed:")) {
-            renderResults();
-          } else {
-            renderFilterBars();
-          }
-        });
-        controls.appendChild(select);
-
-        tdManual.appendChild(controls);
-      }
-      tr.appendChild(tdManual);
-
-      const tdDetail = document.createElement("td");
-      tdDetail.className = "cell-detail";
-      tdDetail.textContent = row.detail || "";
-      tr.appendChild(tdDetail);
-
-      fragment.appendChild(tr);
-    }
-
-    els.resultsTbody.replaceChildren(fragment);
-    els.emptyFilterMsg.hidden = filteredRows.length > 0 || state.results.length === 0;
   }
 
   function getTurnstileToken() {
@@ -619,9 +709,11 @@
     state.checking = true;
     state.abortController = new AbortController();
 
+    els.resultsTbody.replaceChildren();
+    els.emptyFilterMsg.hidden = true;
     renderStaticText();
     updateInputCount();
-    renderResults();
+    renderResultsShell();
 
     try {
       const requestBody = { emails };
@@ -712,20 +804,30 @@
       resetTurnstileWidget();
       renderStaticText();
       updateInputCount();
-      renderResults();
+      renderResultsShell();
+      els.emptyFilterMsg.hidden =
+        els.resultsTbody.childElementCount > 0 || state.results.length === 0;
     }
   }
 
   function appendResultLine(line) {
     try {
       const item = JSON.parse(line);
-      state.results.push({
+      const row = {
         email: String(item.email || ""),
         status: String(item.status || "unknown"),
         detail: String(item.detail || ""),
         confirmed: "unconfirmed",
-      });
-      renderResults();
+        ui: null,
+      };
+      row.ui = createRowElement(row);
+      state.results.push(row);
+
+      if (matchesFilter(row)) {
+        els.resultsTbody.appendChild(row.ui.tr);
+        els.emptyFilterMsg.hidden = true;
+      }
+      renderResultsShell();
     } catch (_) {
       // Ignore malformed trailing line
     }
@@ -741,10 +843,11 @@
     state.totalTarget = 0;
     state.activeFilter = "all";
     els.emailInput.value = "";
+    els.resultsTbody.replaceChildren();
     setError(null);
     renderStaticText();
     updateInputCount();
-    renderResults();
+    renderResultsShell();
   }
 
   async function copyAddressesByStatus(targetStatus, buttonEl) {
@@ -842,7 +945,10 @@
     renderStaticText();
     updateInputCount();
     renderError();
-    renderResults();
+    renderResultsShell();
+    for (const row of state.results) {
+      updateRowLanguage(row);
+    }
   }
 
   els.langEn.addEventListener("click", () => setLang("en"));
@@ -855,6 +961,9 @@
   );
   els.copyNotFoundBtn.addEventListener("click", () =>
     copyAddressesByStatus("not_found", els.copyNotFoundBtn)
+  );
+  els.copyUncheckedBtn.addEventListener("click", () =>
+    copyAddressesByStatus("unknown", els.copyUncheckedBtn)
   );
   els.downloadCsvBtn.addEventListener("click", downloadCsv);
 
