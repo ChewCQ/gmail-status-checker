@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gmail Status Checker</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body
+  data-max-batch="{{ max_batch }}"
+  data-max-per-ip="{{ max_per_ip_per_day }}"
+  data-max-total="{{ max_total_per_day }}"
+  data-turnstile-sitekey="{{ turnstile_sitekey }}"
+>
+  <div class="container">
+    <header class="header">
+      <div class="header-text">
+        <h1 id="app-title">Gmail Status Checker</h1>
+        <p id="app-subtitle" class="subtitle"></p>
+      </div>
+      <div class="lang-toggle" role="group" aria-label="Language">
+        <button type="button" id="lang-en" class="lang-btn" data-lang="en">EN</button>
+        <button type="button" id="lang-zh" class="lang-btn" data-lang="zh">中文</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="card input-card">
+        <label id="input-label" for="email-input" class="input-label"></label>
+        <textarea
+          id="email-input"
+          class="email-textarea"
+          rows="8"
+          spellcheck="false"
+          autocomplete="off"
+        ></textarea>
+
+        {% if turnstile_sitekey %}
+        <div id="turnstile-container" class="turnstile-container"></div>
+        {% endif %}
+
+        <div class="input-footer">
+          <div class="count-wrap">
+            <span id="live-count" class="live-count"></span>
+            <span id="limit-hint" class="limit-hint" hidden></span>
+          </div>
+          <div class="actions">
+            <button type="button" id="clear-btn" class="btn btn-secondary"></button>
+            <button type="button" id="check-btn" class="btn btn-primary" disabled></button>
+          </div>
+        </div>
+      </section>
+
+      <div id="error-banner" class="error-banner" role="alert" hidden></div>
+      <div id="port25-banner" class="warning-banner" role="status" hidden></div>
+
+      <section id="results-section" class="card results-card" hidden>
+        <div class="results-header">
+          <div class="progress-wrap">
+            <span id="progress-text" class="progress-text"></span>
+          </div>
+          <div class="export-actions">
+            <button type="button" id="copy-active-btn" class="btn btn-outline" disabled></button>
+            <button type="button" id="copy-not-found-btn" class="btn btn-outline" disabled></button>
+            <button type="button" id="download-csv-btn" class="btn btn-outline" disabled></button>
+          </div>
+        </div>
+
+        <div id="status-filters" class="filters-row" role="group"></div>
+        <div id="confirmed-filters" class="filters-row confirmed-filters-row" role="group" hidden></div>
+
+        <div class="table-wrap">
+          <table class="results-table">
+            <thead>
+              <tr>
+                <th id="th-email"></th>
+                <th id="th-status"></th>
+                <th id="th-manual"></th>
+                <th id="th-detail"></th>
+              </tr>
+            </thead>
+            <tbody id="results-tbody"></tbody>
+          </table>
+        </div>
+
+        <p id="empty-filter-msg" class="empty-filter-msg" hidden></p>
+
+        <aside class="notes-box">
+          <p id="note-qr" class="note-item"></p>
+          <p id="note-inactive" class="note-item"></p>
+        </aside>
+      </section>
+    </main>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+  {% if turnstile_sitekey %}
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoad&render=explicit" async defer></script>
+  {% endif %}
+</body>
+</html>

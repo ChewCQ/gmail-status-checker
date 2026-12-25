@@ -1,0 +1,30 @@
+Gmail Status Checker - READ ME FIRST / 使用前必读
+====================================================
+
+1. Start and stop / 启动与停止
+   EN: Double-click Start.bat to open the page in your browser. Close the black window to stop.
+   中文：双击 Start.bat 即可在浏览器中打开页面；关闭黑色命令行窗口即可停止运行。
+
+2. Status meanings / 状态说明
+   - Normal, or QR scan only (正常 / 可能需扫码): Google accepts mail for this address. Click "Open sign-in" to check whether Google asks for a QR scan.
+   - SMS code + QR, or banned (需接码+扫码 / 封禁): Google reports the account is inactive or disabled.
+   - Does not exist (不存在): No account exists for this address.
+   - Exists, storage full (存在，空间已满): Account exists, but mailbox storage is full.
+   - Could not check (无法判断): Temporary error, rate limit, or port 25 blocked by your network.
+   - Not a Gmail address (不是 Gmail 地址): Not a @gmail.com / @googlemail.com address (never sent to Google).
+
+3. Windows SmartScreen warning / Windows 安全提示
+   EN: Windows may show a warning because this file is not from a known publisher. Choose "More info", then "Run anyway", ONLY if you got this file from someone you trust. Never turn off your antivirus.
+   中文：由于程序未购买商业数字签名，Windows 可能会提示“已保护你的电脑”。请仅在确认文件来源可信时点击“更多信息” -> “仍要运行”。切勿关闭杀毒软件。
+
+4. Privacy / 隐私说明
+   EN: Paste only email addresses. Passwords are never needed (lines like name@gmail.com----password keep only the email in your browser).
+   中文：只需粘贴邮箱地址，绝不需要密码（即使粘贴 邮箱----密码 格式，密码也仅在本地浏览器过滤，不会发送）。
+
+5. Platform / 运行环境
+   EN: Needs a Windows 64-bit PC. It does not run on phones.
+   中文：仅支持 Windows 64 位电脑运行，不支持在手机上运行。
+
+6. Permitted use / 合规使用
+   EN: Only check accounts that are yours or that you have permission to check.
+   中文：请仅检测您本人拥有或已获授权检测的邮箱账号。
